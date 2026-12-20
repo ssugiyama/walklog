@@ -1,8 +1,14 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod'
+import {
+  MAX_SEARCH_LIMIT,
+  MAX_SEARCH_OFFSET,
+  SEARCH_ORDERS,
+} from '@/lib/utils/search-params-schema'
 import type { AppCache } from '@/server/cache/types'
-import { getUsers } from '@/server/services/walks'
+import { getUsers, search } from '@/server/services/walks'
+import type { WalkT } from '@/types'
 
 // Read-only tools over the public view of walklog: every service call runs as
 // an anonymous visitor (uid null), so drafts and inactive users never leak.
@@ -18,6 +24,34 @@ export const toolError = (message: string): CallToolResult => ({
 })
 
 const userSchema = z.object({ uid: z.string(), displayName: z.string() })
+
+// Route-input filters (crossing / hausdorff / frechet) need an encoded path an
+// AI cannot reasonably produce, and `cities` needs jcodes with no name lookup.
+const LOCATION_FILTERS = ['neighborhood', 'start', 'end'] as const
+
+// `distance` is only computed for hausdorff/frechet, so nearest_first would
+// sort by a constant here.
+const MCP_SEARCH_ORDERS = SEARCH_ORDERS.filter(
+  (order) => order !== 'nearest_first',
+) as [Exclude<(typeof SEARCH_ORDERS)[number], 'nearest_first'>, ...string[]]
+
+const walkSummarySchema = z.object({
+  id: z.number(),
+  uid: z.string(),
+  date: z.string(),
+  title: z.string(),
+  comment: z.string().optional(),
+  length: z.number().optional(),
+})
+
+const toSummary = ({ id, uid, date, title, comment, length }: WalkT) => ({
+  id,
+  uid,
+  date,
+  title,
+  comment,
+  length,
+})
 
 export const registerWalkTools = (server: McpServer, cache: AppCache): void => {
   server.registerTool(
@@ -41,11 +75,58 @@ export const registerWalkTools = (server: McpServer, cache: AppCache): void => {
     'search_walks',
     {
       title: 'Search walks',
-      description: 'Search walks.',
-      inputSchema: {},
+      description:
+        'Search published walks. All filters are optional and combine with AND. ' +
+        'Location filters need both `center` and `radius`: `neighborhood` ' +
+        'matches walks whose route passes within `radius` meters of `center`; ' +
+        '`start` / `end` match walks that start / end there. ' +
+        'Lengths are in kilometers.',
+      inputSchema: {
+        date: z.string().optional().describe('Exact date, YYYY-MM-DD'),
+        user: z.string().optional().describe('uid from list_users'),
+        year: z.string().optional().describe('e.g. "2024"'),
+        month: z.string().optional().describe('1-12'),
+        filter: z.enum(['', ...LOCATION_FILTERS]).optional(),
+        center: z
+          .string()
+          .optional()
+          .describe('"latitude,longitude", e.g. "35.681,139.767"'),
+        radius: z.number().positive().optional().describe('Meters'),
+        order: z
+          .enum(MCP_SEARCH_ORDERS)
+          .optional()
+          .describe('Default newest_first'),
+        limit: z.number().int().min(1).max(MAX_SEARCH_LIMIT).optional(),
+        offset: z.number().int().min(0).max(MAX_SEARCH_OFFSET).optional(),
+      },
+      outputSchema: {
+        count: z.number().describe('Total matches'),
+        offset: z.number().optional().describe('Offset of the next page'),
+        rows: z.array(walkSummarySchema),
+      },
       annotations: { readOnlyHint: true },
     },
-    () => toolError('Not implemented'),
+    async ({ radius, ...props }) => {
+      if (props.filter && (!props.center || radius === undefined)) {
+        return toolError('center and radius are required for this filter')
+      }
+      const result = await search(
+        {
+          ...props,
+          radius: radius === undefined ? undefined : String(radius),
+        },
+        null,
+        cache,
+      )
+      if (result.error) {
+        return toolError(result.error)
+      }
+      return ok({
+        count: result.count ?? 0,
+        offset: result.offset,
+        rows: result.rows.map(toSummary),
+      })
+    },
   )
 
   server.registerTool(

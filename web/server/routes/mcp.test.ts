@@ -131,3 +131,82 @@ describe('list_users', () => {
     expect(JSON.stringify(r)).not.toContain('p.png')
   })
 })
+
+describe('search_walks', () => {
+  it('passes uid null and maps rows', async () => {
+    vi.mocked(search).mockResolvedValue({
+      count: 1,
+      offset: 0,
+      rows: [
+        {
+          id: 1,
+          uid: 'u1',
+          date: '2026-01-01',
+          title: 'w',
+          length: 2.5,
+          draft: false,
+          image: 'i.jpg',
+        },
+      ],
+    })
+    const r = await callTool('search_walks', {
+      year: '2026',
+      filter: 'neighborhood',
+      center: '35.6,139.7',
+      radius: 500,
+    })
+    expect(search).toHaveBeenCalledWith(
+      expect.objectContaining({
+        year: '2026',
+        filter: 'neighborhood',
+        center: '35.6,139.7',
+        radius: '500',
+      }),
+      null,
+      expect.anything(),
+    )
+    expect(r.structuredContent).toEqual({
+      count: 1,
+      offset: 0,
+      rows: [{ id: 1, uid: 'u1', date: '2026-01-01', title: 'w', length: 2.5 }],
+    })
+  })
+
+  it('ignores session cookies', async () => {
+    vi.mocked(search).mockResolvedValue({ count: 0, rows: [] })
+    await callTool(
+      'search_walks',
+      {},
+      {
+        Cookie: 'better-auth.session_token=x',
+      },
+    )
+    expect(vi.mocked(search).mock.calls[0][1]).toBeNull()
+  })
+
+  it('rejects unsupported filters', async () => {
+    const r = await callTool('search_walks', { filter: 'crossing' })
+    expect(r.isError).toBe(true)
+    expect(search).not.toHaveBeenCalled()
+  })
+
+  it('requires center and radius with a location filter', async () => {
+    const r = await callTool('search_walks', {
+      filter: 'start',
+      center: '35.6,139.7',
+    })
+    expect(r.isError).toBe(true)
+    expect(search).not.toHaveBeenCalled()
+  })
+
+  it('surfaces service errors as tool errors', async () => {
+    vi.mocked(search).mockResolvedValue({
+      count: 0,
+      rows: [],
+      error: 'Invalid year',
+    })
+    const r = await callTool('search_walks', { year: 'abc' })
+    expect(r.isError).toBe(true)
+    expect(r.content[0].text).toContain('Invalid year')
+  })
+})
