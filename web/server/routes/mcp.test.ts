@@ -210,3 +210,47 @@ describe('search_walks', () => {
     expect(r.content[0].text).toContain('Invalid year')
   })
 })
+
+describe('get_walk', () => {
+  const walk = {
+    id: 1,
+    uid: 'u1',
+    date: '2026-01-01',
+    title: 'w',
+    length: 2.5,
+    draft: false,
+    path: [
+      [139.7, 35.6],
+      [139.8, 35.7],
+    ],
+  }
+
+  it('omits path by default and calls with uid null', async () => {
+    vi.mocked(getItem).mockResolvedValue(walk)
+    const r = await callTool('get_walk', { id: 1 })
+    expect(getItem).toHaveBeenCalledWith(1, null)
+    expect(r.structuredContent).toEqual({
+      id: 1,
+      uid: 'u1',
+      date: '2026-01-01',
+      title: 'w',
+      length: 2.5,
+    })
+  })
+
+  it('includes path on request', async () => {
+    vi.mocked(getItem).mockResolvedValue(walk)
+    const r = await callTool('get_walk', { id: 1, include_path: true })
+    expect(r.structuredContent).toMatchObject({ path: walk.path })
+  })
+
+  it.each([undefined, null])(
+    'hides missing and draft walks alike (%s)',
+    async (v) => {
+      vi.mocked(getItem).mockResolvedValue(v)
+      const r = await callTool('get_walk', { id: 1 })
+      expect(r.isError).toBe(true)
+      expect(r.content[0].text).toBe('Walk not found')
+    },
+  )
+})

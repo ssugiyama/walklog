@@ -7,7 +7,7 @@ import {
   SEARCH_ORDERS,
 } from '@/lib/utils/search-params-schema'
 import type { AppCache } from '@/server/cache/types'
-import { getUsers, search } from '@/server/services/walks'
+import { getItem, getUsers, search } from '@/server/services/walks'
 import type { WalkT } from '@/types'
 
 // Read-only tools over the public view of walklog: every service call runs as
@@ -133,10 +133,32 @@ export const registerWalkTools = (server: McpServer, cache: AppCache): void => {
     'get_walk',
     {
       title: 'Get a walk',
-      description: 'Get one walk by id.',
-      inputSchema: {},
+      description:
+        'Get one published walk by id. The route (`path`, a list of ' +
+        '[longitude, latitude] points) can be long, so it is only returned ' +
+        'when include_path is true.',
+      inputSchema: {
+        id: z.number().int().min(1),
+        include_path: z.boolean().optional().describe('Default false'),
+      },
+      outputSchema: {
+        ...walkSummarySchema.shape,
+        image: z.string().optional().describe('Photo URL'),
+        path: z.array(z.array(z.number())).optional(),
+      },
       annotations: { readOnlyHint: true },
     },
-    () => toolError('Not implemented'),
+    async ({ id, include_path }) => {
+      const walk = await getItem(id, null)
+      // null is someone else's draft: same answer as a missing id.
+      if (!walk) {
+        return toolError('Walk not found')
+      }
+      return ok({
+        ...toSummary(walk),
+        image: walk.image,
+        path: include_path ? walk.path : undefined,
+      })
+    },
   )
 }
