@@ -23,6 +23,25 @@ export const toolError = (message: string): CallToolResult => ({
   content: [{ type: 'text', text: message }],
 })
 
+// Unexpected failures (DB errors) are logged and answered generically, like
+// the /api routes, so query text never reaches the client.
+const guarded =
+  <A extends unknown[]>(
+    name: string,
+    handler: (...args: A) => Promise<CallToolResult>,
+  ) =>
+  async (...args: A): Promise<CallToolResult> => {
+    try {
+      return await handler(...args)
+    } catch (error) {
+      console.error(`mcp ${name} error`, error)
+      return toolError('Internal error')
+    }
+  }
+
+// walks.id is an int4 serial.
+const MAX_WALK_ID = 2147483647
+
 const userSchema = z.object({ uid: z.string(), displayName: z.string() })
 
 // Route-input filters (crossing / hausdorff / frechet) need an encoded path an
@@ -37,20 +56,22 @@ const MCP_SEARCH_ORDERS = SEARCH_ORDERS.filter(
 
 const walkSummarySchema = z.object({
   id: z.number(),
-  uid: z.string(),
+  uid: z.string().optional(),
   date: z.string(),
   title: z.string(),
   comment: z.string().optional(),
   length: z.number().optional(),
 })
 
+// walks.uid / length / comment are nullable columns that asWalkT passes
+// through as-is; the output schema only allows them to be absent.
 const toSummary = ({ id, uid, date, title, comment, length }: WalkT) => ({
   id,
-  uid,
+  uid: uid ?? undefined,
   date,
   title,
-  comment,
-  length,
+  comment: comment ?? undefined,
+  length: length ?? undefined,
 })
 
 export const registerWalkTools = (server: McpServer, cache: AppCache): void => {
@@ -63,12 +84,12 @@ export const registerWalkTools = (server: McpServer, cache: AppCache): void => {
       outputSchema: { users: z.array(userSchema) },
       annotations: { readOnlyHint: true },
     },
-    async () => {
+    guarded('list_users', async () => {
       const users = await getUsers(cache)
       return ok({
         users: users.map(({ uid, displayName }) => ({ uid, displayName })),
       })
-    },
+    }),
   )
 
   server.registerTool(
@@ -101,12 +122,15 @@ export const registerWalkTools = (server: McpServer, cache: AppCache): void => {
       },
       outputSchema: {
         count: z.number().describe('Total matches'),
-        offset: z.number().optional().describe('Offset of the next page'),
+        offset: z
+          .number()
+          .optional()
+          .describe('Offset of the next page; absent when there are no more'),
         rows: z.array(walkSummarySchema),
       },
       annotations: { readOnlyHint: true },
     },
-    async ({ radius, ...props }) => {
+    guarded('search_walks', async ({ radius, ...props }) => {
       if (props.filter && (!props.center || radius === undefined)) {
         return toolError('center and radius are required for this filter')
       }
@@ -123,10 +147,11 @@ export const registerWalkTools = (server: McpServer, cache: AppCache): void => {
       }
       return ok({
         count: result.count ?? 0,
-        offset: result.offset,
+        // The service reports 0 when there is no next page.
+        offset: result.offset || undefined,
         rows: result.rows.map(toSummary),
       })
-    },
+    }),
   )
 
   server.registerTool(
@@ -138,7 +163,7 @@ export const registerWalkTools = (server: McpServer, cache: AppCache): void => {
         '[longitude, latitude] points) can be long, so it is only returned ' +
         'when include_path is true.',
       inputSchema: {
-        id: z.number().int().min(1),
+        id: z.number().int().min(1).max(MAX_WALK_ID),
         include_path: z.boolean().optional().describe('Default false'),
       },
       outputSchema: {
@@ -148,7 +173,7 @@ export const registerWalkTools = (server: McpServer, cache: AppCache): void => {
       },
       annotations: { readOnlyHint: true },
     },
-    async ({ id, include_path }) => {
+    guarded('get_walk', async ({ id, include_path }) => {
       const walk = await getItem(id, null)
       // null is someone else's draft: same answer as a missing id.
       if (!walk) {
@@ -159,6 +184,6 @@ export const registerWalkTools = (server: McpServer, cache: AppCache): void => {
         image: walk.image,
         path: include_path ? walk.path : undefined,
       })
-    },
+    }),
   )
 }

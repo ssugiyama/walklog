@@ -165,9 +165,9 @@ describe('search_walks', () => {
       null,
       expect.anything(),
     )
+    // offset 0 from the service means no next page: omitted.
     expect(r.structuredContent).toEqual({
       count: 1,
-      offset: 0,
       rows: [{ id: 1, uid: 'u1', date: '2026-01-01', title: 'w', length: 2.5 }],
     })
   })
@@ -253,4 +253,80 @@ describe('get_walk', () => {
       expect(r.content[0].text).toBe('Walk not found')
     },
   )
+})
+
+describe('review fixes', () => {
+  it('search_walks tolerates null length and uid from legacy rows', async () => {
+    vi.mocked(search).mockResolvedValue({
+      count: 1,
+      offset: 0,
+      rows: [
+        {
+          id: 1,
+          uid: null as unknown as string,
+          date: '2026-01-01',
+          title: 'w',
+          length: null as unknown as number,
+        },
+      ],
+    })
+    const r = await callTool('search_walks', {})
+    expect(r.isError).toBeFalsy()
+    expect(r.structuredContent).toEqual({
+      count: 1,
+      rows: [{ id: 1, date: '2026-01-01', title: 'w' }],
+    })
+  })
+
+  it('get_walk tolerates null length and uid', async () => {
+    vi.mocked(getItem).mockResolvedValue({
+      id: 1,
+      uid: null as unknown as string,
+      date: '2026-01-01',
+      title: 'w',
+      length: null as unknown as number,
+    })
+    const r = await callTool('get_walk', { id: 1 })
+    expect(r.isError).toBeFalsy()
+    expect(r.structuredContent).toEqual({
+      id: 1,
+      date: '2026-01-01',
+      title: 'w',
+    })
+  })
+
+  it('search_walks omits offset on the last page and keeps the next one otherwise', async () => {
+    vi.mocked(search).mockResolvedValue({ count: 0, offset: 0, rows: [] })
+    expect((await callTool('search_walks', {})).structuredContent).toEqual({
+      count: 0,
+      rows: [],
+    })
+    vi.mocked(search).mockResolvedValue({ count: 50, offset: 20, rows: [] })
+    expect((await callTool('search_walks', {})).structuredContent).toEqual({
+      count: 50,
+      offset: 20,
+      rows: [],
+    })
+  })
+
+  it('get_walk rejects ids beyond the int4 primary key', async () => {
+    const r = await callTool('get_walk', { id: 3000000000 })
+    expect(r.isError).toBe(true)
+    expect(getItem).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['get_walk', { id: 1 }],
+    ['list_users', {}],
+  ])('%s hides internal error details and logs them', async (name, args) => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const failure = new Error('Failed query: select secret')
+    vi.mocked(getItem).mockRejectedValue(failure)
+    vi.mocked(getUsers).mockRejectedValue(failure)
+    const r = await callTool(name, args)
+    expect(r.isError).toBe(true)
+    expect(r.content[0].text).toBe('Internal error')
+    expect(spy).toHaveBeenCalledWith(expect.any(String), failure)
+    spy.mockRestore()
+  })
 })
