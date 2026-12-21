@@ -73,6 +73,13 @@ const asCityT = (area: AreaAttributes): CityT => {
   }
 }
 
+// A walk is public only while it is published and its owner is an active
+// user; a walk whose owner was deactivated (or has no users row) is hidden
+// from everyone but that owner.
+const ownerIsActive = sql<boolean>`exists (select 1 from ${users} where ${users.id} = ${walks.uid} and ${users.active})`
+
+const isPublic = and(eq(walks.draft, false), ownerIsActive) as SQL
+
 type SearchResult = Pick<SearchState, 'rows' | 'count' | 'offset' | 'error'>
 
 const runSearch = async (
@@ -232,9 +239,9 @@ const runSearch = async (
     }
 
     if (uid !== null) {
-      where.push(or(eq(walks.draft, false), eq(walks.uid, uid)))
+      where.push(or(isPublic, eq(walks.uid, uid)) as SQL)
     } else {
-      where.push(eq(walks.draft, false))
+      where.push(isPublic)
     }
 
     const limit = parsed.data.limit ?? DEFAULT_SEARCH_LIMIT
@@ -295,14 +302,15 @@ export const search = (
     throw error
   })
 
-// undefined: no such walk, null: someone else's draft.
+// undefined: no such walk, null: not visible to uid (someone else's draft,
+// or a walk whose owner is inactive).
 export const getItem = async (
   id: number,
   uid: string | null,
 ): Promise<WalkT | null | undefined> => {
   const db = await getDb()
   const walk = await db
-    .select()
+    .select({ ...getColumns(walks), isPublic: sql<boolean>`${isPublic}` })
     .from(walks)
     .where(eq(walks.id, id))
     .limit(1)
@@ -310,7 +318,9 @@ export const getItem = async (
   if (!walk) {
     return undefined
   }
-  return !walk.draft || walk.uid === uid ? asWalkT(walk, true) : null
+  return walk.isPublic || (uid !== null && walk.uid === uid)
+    ? asWalkT(walk, true)
+    : null
 }
 
 // Manual validation replaces Zod schema for better error message control
