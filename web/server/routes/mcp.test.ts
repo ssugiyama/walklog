@@ -105,6 +105,27 @@ describe('/mcp', () => {
     ])
   })
 
+  it('rejects oversized request bodies', async () => {
+    const res = await app.request('/mcp', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: {
+          name: 'search_walks',
+          arguments: { user: 'x'.repeat(100_000) },
+        },
+      }),
+    })
+    expect(res.status).toBe(413)
+    expect(search).not.toHaveBeenCalled()
+  })
+
   it('rejects GET without hanging', async () => {
     const res = await app.request('/mcp', {
       headers: { Accept: 'text/event-stream' },
@@ -208,6 +229,30 @@ describe('search_walks', () => {
     const r = await callTool('search_walks', { year: 'abc' })
     expect(r.isError).toBe(true)
     expect(r.content[0].text).toContain('Invalid year')
+    // Validation errors are answered before the service is reached.
+    expect(search).not.toHaveBeenCalled()
+  })
+
+  it('rejects dates that are not YYYY-MM-DD', async () => {
+    for (const date of ['2024/01/05', 'last Sunday', '2024-13-45']) {
+      const r = await callTool('search_walks', { date })
+      expect(r.isError).toBe(true)
+    }
+    expect(search).not.toHaveBeenCalled()
+  })
+
+  it('hides database errors behind a generic message', async () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.mocked(search).mockResolvedValue({
+      count: 0,
+      rows: [],
+      error: 'Failed query: select secret',
+    })
+    const r = await callTool('search_walks', { date: '2024-01-05' })
+    expect(r.isError).toBe(true)
+    expect(r.content[0].text).toBe('Internal error')
+    expect(spy).toHaveBeenCalled()
+    spy.mockRestore()
   })
 })
 

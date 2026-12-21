@@ -5,13 +5,15 @@ import {
   MAX_SEARCH_LIMIT,
   MAX_SEARCH_OFFSET,
   SEARCH_ORDERS,
+  searchPropsSchema,
 } from '@/lib/utils/search-params-schema'
 import type { AppCache } from '@/server/cache/types'
 import { getItem, getUsers, search } from '@/server/services/walks'
 import type { WalkT } from '@/types'
 
 // Read-only tools over the public view of walklog: every service call runs as
-// an anonymous visitor (uid null), so drafts and inactive users never leak.
+// an anonymous visitor (uid null), so drafts and walks of inactive users are
+// never returned (the services enforce both).
 
 const ok = <T extends Record<string, unknown>>(data: T): CallToolResult => ({
   content: [{ type: 'text', text: JSON.stringify(data) }],
@@ -103,7 +105,7 @@ export const registerWalkTools = (server: McpServer, cache: AppCache): void => {
         '`start` / `end` match walks that start / end there. ' +
         'Lengths are in kilometers.',
       inputSchema: {
-        date: z.string().optional().describe('Exact date, YYYY-MM-DD'),
+        date: z.iso.date().optional().describe('Exact date, YYYY-MM-DD'),
         user: z.string().optional().describe('uid from list_users'),
         year: z.string().optional().describe('e.g. "2024"'),
         month: z.string().optional().describe('1-12'),
@@ -134,16 +136,20 @@ export const registerWalkTools = (server: McpServer, cache: AppCache): void => {
       if (props.filter && (!props.center || radius === undefined)) {
         return toolError('center and radius are required for this filter')
       }
-      const result = await search(
-        {
-          ...props,
-          radius: radius === undefined ? undefined : String(radius),
-        },
-        null,
-        cache,
-      )
+      const searchProps = {
+        ...props,
+        radius: radius === undefined ? undefined : String(radius),
+      }
+      // Validate here so that only validation messages reach the client: the
+      // service also reports DB failures (query text included) as `error`.
+      const parsed = searchPropsSchema.safeParse(searchProps)
+      if (!parsed.success) {
+        return toolError(parsed.error.issues[0].message)
+      }
+      const result = await search(searchProps, null, cache)
       if (result.error) {
-        return toolError(result.error)
+        console.error('mcp search_walks error', result.error)
+        return toolError('Internal error')
       }
       return ok({
         count: result.count ?? 0,

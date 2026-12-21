@@ -28,6 +28,8 @@ AI クライアント(Claude Code / Claude.ai など)から URL を登録する�
   - `search_walks` — 入力: `date`, `user`, `year`, `month`, `filter`(`neighborhood` / `start` / `end` のみ)+ `center`(`lat,lng`)・`radius`(m)、`order`(既存の値から `nearest_first` を除く。distance は hausdorff/frechet でしか計算されないため)、`limit`, `offset`。`search(props, null, cache)` を呼ぶ。出力: `count`, `offset`, `rows`(id, date, title, comment, length, uid)。エラー時は `isError` のツール結果で `error` メッセージを返す。
   - `get_walk` — 入力: `id`, `include_path`(既定 false)。`getItem(id, null)` を呼び、`undefined` / `null`(他人の下書き)はどちらも同じ「見つからない」エラー。`include_path` が false なら `path` を除く。
   - `list_users` — `getUsers(cache)` の結果から `uid`, `displayName` のみ返す。
+- **非アクティブユーザーの散歩**(2026-12-21 追加決定): API・MCP どちらでも非公開。公開条件は「公開済み(draft でない)かつ所有者が active」、または閲覧者本人の散歩。`search` / `getItem` のサービス層で適用する。
+- **入力・エラー**: `date` は `YYYY-MM-DD` の実在日付のみ。`search_walks` は検証エラーのメッセージだけを返し、DB エラーはログに残して `Internal error` を返す。リクエストボディは 16KB まで。
 - **テスト**: vitest + pglite で各ツールの正常系・下書き非公開・エラー系を確認。`vp check` / `vp test` を通す。
 
 ## 実装者に任せる点
