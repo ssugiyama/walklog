@@ -56,8 +56,17 @@ const insertWalk = async (
     draft: boolean
     uid: string
     path: number[][]
+    // The owner's users row: active by default; 'none' inserts no row.
+    owner: 'active' | 'inactive' | 'none'
   }> = {},
 ) => {
+  const owner = overrides.owner ?? 'active'
+  if (owner !== 'none') {
+    await db
+      .insert(users)
+      .values({ id: overrides.uid ?? 'testUserId', active: owner === 'active' })
+      .onConflictDoNothing()
+  }
   const now = new Date().toISOString()
   const [row] = await db
     .insert(walks)
@@ -102,6 +111,26 @@ describe('walk services', () => {
   })
 
   describe('search', () => {
+    it('hides published walks of inactive or unknown owners', async () => {
+      await insertWalk({ uid: 'alive', title: 'Visible' })
+      await insertWalk({ uid: 'gone', owner: 'inactive', title: 'Inactive' })
+      await insertWalk({ uid: 'orphan', owner: 'none', title: 'Orphan' })
+
+      const anonymous = await search({}, null, memoryCache())
+      expect(anonymous.count).toBe(1)
+      expect(anonymous.rows.map((r) => r.title)).toEqual(['Visible'])
+
+      const asOther = await search({}, 'alive', memoryCache())
+      expect(asOther.rows.map((r) => r.title)).toEqual(['Visible'])
+    })
+
+    it('still lists an inactive owner their own walks', async () => {
+      await insertWalk({ uid: 'gone', owner: 'inactive', title: 'Mine' })
+
+      const result = await search({}, 'gone', memoryCache())
+      expect(result.rows.map((r) => r.title)).toEqual(['Mine'])
+    })
+
     it('should handle date filter properly', async () => {
       await insertWalk({
         date: '2023-05-15',
@@ -314,6 +343,27 @@ describe('walk services', () => {
 
     it('returns undefined if the walk does not exist', async () => {
       expect(await getItem(1, 'testUid')).toBeUndefined()
+    })
+
+    it('returns null for a published walk of an inactive owner', async () => {
+      const walk = await insertWalk({ uid: 'gone', owner: 'inactive' })
+
+      expect(await getItem(walk.id, null)).toBeNull()
+      expect(await getItem(walk.id, 'someoneElse')).toBeNull()
+    })
+
+    it('returns null for a published walk whose owner has no users row', async () => {
+      const walk = await insertWalk({ uid: 'orphan', owner: 'none' })
+
+      expect(await getItem(walk.id, null)).toBeNull()
+    })
+
+    it('still returns an inactive owner their own walk', async () => {
+      const walk = await insertWalk({ uid: 'gone', owner: 'inactive' })
+
+      expect(await getItem(walk.id, 'gone')).toEqual(
+        expect.objectContaining({ id: walk.id }),
+      )
     })
   })
 
